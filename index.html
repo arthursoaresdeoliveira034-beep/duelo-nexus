@@ -433,45 +433,28 @@ function onPeers(list){
 let myPeer='';
 const TOPIC='ksnexus/duelo/th/',others=new Map();
 const net=t=>$('net').textContent=t;
-let mqttClient=null,connectWatchdog=null;
 function update(){onPeers([{sameTab:true,peer:myPeer,presence:{}},...[...others].map(([peer,o])=>({peer,presence:o.data}))])}
 function connect(){
- if(!window.mqtt||!window.THREE){net('Falha ao carregar os scripts. Atualize a página.');return}
- if(mqttClient){try{mqttClient.end(true)}catch(_){}}
+ if(!window.mqtt||!window.THREE)return net('Falha ao carregar. Verifique a internet e reabra.');
  myPeer='p'+Math.random().toString(36).slice(2,10);
- net('Conectando ao servidor…');
- try{
-  const c=mqttClient=mqtt.connect('wss://broker.emqx.io:8084/mqtt',{
-   clientId:'ksn_'+myPeer,connectTimeout:12000,reconnectPeriod:3000,
-   keepalive:30,clean:true, resubscribe:true
-  });
-  let subscribed=false;
-  clearTimeout(connectWatchdog);
-  connectWatchdog=setTimeout(()=>{
-   if(!c.connected)net('Servidor não respondeu. Verifique a internet e atualize a página.');
-  },15000);
-  c.on('connect',()=>{
-   clearTimeout(connectWatchdog);
-   net('Conectado! Entrando na sala…');
-   c.subscribe(TOPIC+'+',err=>{
-    if(err){net('Conectou, mas não entrou na sala. Tentando novamente…');return}
-    subscribed=true;
-    room={presence:async d=>{if(c.connected)c.publish(TOPIC+myPeer,JSON.stringify(d))}};
-    net('Sala pronta. Toque em Jogar.');
-    $('play').disabled=false;
-   });
-  });
-  c.on('message',(t,m)=>{
-   const id=t.slice(TOPIC.length);if(id===myPeer)return;
-   let d;try{d=JSON.parse(m)}catch(_){return}
-   if(d&&typeof d==='object'){others.set(id,{data:d,at:Date.now()});update()}
-  });
-  c.on('reconnect',()=>{net('Reconectando ao servidor…');$('play').disabled=true});
-  c.on('offline',()=>{net('Sem conexão. Tentando reconectar…');$('play').disabled=true});
-  c.on('close',()=>{if(!c.connected){net('Conexão encerrada. Tentando novamente…');$('play').disabled=true}});
-  c.on('error',()=>{if(!c.connected)net('Falha na conexão. Tentando novamente…')});
- }catch(e){net('Não foi possível iniciar a conexão. Atualize a página.')}
-}
+ const c=mqtt.connect('wss://broker.emqx.io:8084/mqtt',{clientId:'ksn_'+myPeer,connectTimeout:8000});
+ c.on('connect',()=>c.subscribe(TOPIC+'+',err=>{if(err)return net('Servidor recusou a sala.');
+  room={presence:async d=>{if(c.connected)c.publish(TOPIC+myPeer,JSON.stringify(d))}};
+  net('Sala pronta. Toque em Jogar.');$('play').disabled=false}));
+ c.on('message',(t,m)=>{const id=t.slice(TOPIC.length);if(id===myPeer)return;
+  let d;try{d=JSON.parse(m)}catch(_){return}
+  if(d&&typeof d==='object'){others.set(id,{data:d,at:Date.now()});update()}});
+ c.on('error',()=>net('Erro no servidor. Tentando de novo…'));
+ c.on('offline',()=>net('Sem conexão com o servidor. Abra no Chrome.'))}
+setInterval(()=>{let gone=false;for(const [k,o] of others)if(Date.now()-o.at>4000){others.delete(k);gone=true}if(gone)update()},1000);
+$('play').onclick=()=>{audio();$('lobby').style.display='none';$('play').blur();
+ const el=document.documentElement;
+ if(matchMedia('(pointer:coarse)').matches&&el.requestFullscreen)el.requestFullscreen({navigationUI:'hide'}).catch(()=>{})};
+$('full').onclick=()=>{const el=document.documentElement,go=el.requestFullscreen||el.webkitRequestFullscreen;
+ const fail=e=>{$('toast').textContent='Tela cheia recusada: '+(e&&e.name||'sem suporte')};
+ if(!go)return fail();try{const r=go.call(el);if(r)r.catch(fail)}catch(e){fail(e)}};
+for(const n of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(n,()=>{$('full').hidden=!!(document.fullscreenElement||document.webkitFullscreenElement)});
+connect();
 function wallDist(ray){let best=1e9;const v=new THREE.Vector3();for(const w of walls)if(ray.intersectBox(w,v))best=Math.min(best,v.distanceTo(ray.origin));return best}
 const eye=()=>new THREE.Vector3(me.x,me.y+1.6,me.z);
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
@@ -493,10 +476,11 @@ function shoot(t,heavy){if(!me.team||shopOpen||over||me.dead||me.reload||t<me.ne
  const sp=me.w===2&&aim<.8?.09:0,dir=new THREE.Vector3((Math.random()-.5)*sp,(Math.random()-.5)*sp,-1).normalize();
  const ray=new THREE.Ray(eye(),dir.applyEuler(cam.rotation));
  let best=knife?Math.min(2.4,wallDist(ray)):wallDist(ray),hit=null;const v=new THREE.Vector3();
+ let headshot=false;
  for(const [k,e] of enemies){if(e.hp<=0||!foe(e))continue;const b=new THREE.Box3(new THREE.Vector3(e.x-.45,e.y,e.z-.45),new THREE.Vector3(e.x+.45,e.y+1.9,e.z+.45));
-  if(ray.intersectBox(b,v)&&v.distanceTo(ray.origin)<best){best=v.distanceTo(ray.origin);hit=k}}
+  if(ray.intersectBox(b,v)&&v.distanceTo(ray.origin)<best){best=v.distanceTo(ray.origin);hit=k;headshot=v.y>=e.y+1.55}}
  me.imp=hit||knife?null:mark(ray);
- if(hit){me.hits[hit]=(me.hits[hit]||0)+dmg;hitT=t+150;sfx.hit();const e=enemies.get(hit),d=dmg,a=d>=100?0:Math.min(e.ar,d);e.hp=Math.max(0,e.hp-(d-a));e.ar-=a;if(!e.hp){e.predT=t+900;e.predD=e.deaths}}
+ if(hit){const shotDamage=headshot?dmg*2:dmg;me.hits[hit]=(me.hits[hit]||0)+shotDamage;hitT=t+150;sfx.hit();const e=enemies.get(hit),d=shotDamage,a=d>=100?0:Math.min(e.ar,d);e.hp=Math.max(0,e.hp-(d-a));e.ar-=a;if(!e.hp){e.predT=t+900;e.predD=e.deaths}}
  send()}
 // y = altura dos pés; dá para subir em tudo que estiver até .3 acima deles
 const over_=(w,x,z)=>x>w.min.x-.4&&x<w.max.x+.4&&z>w.min.z-.4&&z<w.max.z+.4;
